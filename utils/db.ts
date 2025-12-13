@@ -1,160 +1,113 @@
 import { BoardData, Order } from '../types';
 import { INITIAL_DATA } from '../constants';
 
-const DB_NAME = 'DlMedalhasDB';
-const DB_VERSION = 1;
-const STORE_BOARD = 'board';
-const STORE_ASSETS = 'assets';
-
-// Tipagem interna
-interface AssetRecord {
-  id: string;
-  file: Blob;
-  mimeType: string;
-}
+// URL da sua API Node.js (Backend)
+// Quando subir para produção, altere para o IP ou Domínio do servidor
+const API_URL = 'http://localhost:3001/api';
 
 export const db = {
-  // Abre (ou cria) o banco de dados
-  open: (): Promise<IDBDatabase> => {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(DB_NAME, DB_VERSION);
-
-      request.onupgradeneeded = (event) => {
-        const db = (event.target as IDBOpenDBRequest).result;
-        // Store para os dados do quadro (JSON)
-        if (!db.objectStoreNames.contains(STORE_BOARD)) {
-          db.createObjectStore(STORE_BOARD);
+  // Carrega o quadro da API
+  loadBoard: async (): Promise<BoardData> => {
+    try {
+      const response = await fetch(`${API_URL}/board`);
+      
+      if (!response.ok) {
+        if (response.status === 404) {
+          // Se não existir, salva o inicial e retorna
+          await db.saveBoard(INITIAL_DATA);
+          return INITIAL_DATA;
         }
-        // Store para arquivos (Imagens/PDFs)
-        if (!db.objectStoreNames.contains(STORE_ASSETS)) {
-          db.createObjectStore(STORE_ASSETS, { keyPath: 'id' });
-        }
-      };
+        throw new Error('Falha ao conectar com o servidor');
+      }
 
-      request.onsuccess = (event) => {
-        resolve((event.target as IDBOpenDBRequest).result);
-      };
+      const data = await response.json();
+      
+      // O backend retorna o JSON salvo na coluna 'data' do MySQL
+      if (data) {
+        return data;
+      }
 
-      request.onerror = (event) => {
-        reject((event.target as IDBOpenDBRequest).error);
-      };
-    });
+      return INITIAL_DATA;
+
+    } catch (error) {
+      console.error("Erro ao carregar da API:", error);
+      // Fallback para não quebrar a tela se o servidor estiver offline
+      return INITIAL_DATA;
+    }
   },
 
-  // Salva o estado atual do quadro
+  // Salva o JSON completo do quadro via API
   saveBoard: async (data: BoardData): Promise<void> => {
-    const dbInstance = await db.open();
-    return new Promise((resolve, reject) => {
-      const transaction = dbInstance.transaction([STORE_BOARD], 'readwrite');
-      const store = transaction.objectStore(STORE_BOARD);
-      
-      // Removemos as URLs temporárias (blob:...) antes de salvar, pois elas expiram
+    try {
+      // Limpa URLs temporárias de blob antes de salvar
       const sanitizedOrders = Object.entries(data.orders).reduce((acc, [key, order]) => {
         acc[key] = {
           ...order,
-          imageUrl: undefined,
-          pdfFileUrl: undefined,
+          // Mantemos as URLs se elas já vierem do servidor (começam com http), 
+          // mas removemos blobs locais para não salvar lixo no JSON
+          imageUrl: order.imageUrl?.startsWith('blob:') ? undefined : order.imageUrl,
+          pdfFileUrl: order.pdfFileUrl?.startsWith('blob:') ? undefined : order.pdfFileUrl,
         };
         return acc;
       }, {} as { [key: string]: Order });
 
       const sanitizedData = { ...data, orders: sanitizedOrders };
 
-      const request = store.put(sanitizedData, 'currentBoard');
+      await fetch(`${API_URL}/board`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(sanitizedData),
+      });
 
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-    });
+    } catch (error) {
+      console.error("Erro ao salvar na API:", error);
+    }
   },
 
-  // Carrega o quadro e regenera as URLs dos arquivos
-  loadBoard: async (): Promise<BoardData> => {
-    const dbInstance = await db.open();
-    
-    // 1. Carregar estrutura do board
-    const boardData = await new Promise<BoardData | undefined>((resolve, reject) => {
-      const transaction = dbInstance.transaction([STORE_BOARD], 'readonly');
-      const store = transaction.objectStore(STORE_BOARD);
-      const request = store.get('currentBoard');
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-
-    if (!boardData) {
-      return INITIAL_DATA;
-    }
-
-    // 2. Hidratar as URLs (converter Asset IDs em Blob URLs)
-    const hydratedOrders = { ...boardData.orders };
-    
-    for (const orderId in hydratedOrders) {
-      const order = hydratedOrders[orderId];
-      
-      if (order.imageAssetId) {
-        const blob = await db.getAsset(order.imageAssetId);
-        if (blob) {
-          order.imageUrl = URL.createObjectURL(blob);
-        }
-      }
-
-      if (order.pdfAssetId) {
-        const blob = await db.getAsset(order.pdfAssetId);
-        if (blob) {
-          order.pdfFileUrl = URL.createObjectURL(blob);
-        }
-      }
-    }
-
-    return { ...boardData, orders: hydratedOrders };
-  },
-
-  // Salva um arquivo (Blob) e retorna um ID
+  // Faz upload de arquivo para o servidor via FormData
   saveAsset: async (file: File): Promise<string> => {
-    const dbInstance = await db.open();
-    const assetId = crypto.randomUUID();
-    
-    return new Promise((resolve, reject) => {
-      const transaction = dbInstance.transaction([STORE_ASSETS], 'readwrite');
-      const store = transaction.objectStore(STORE_ASSETS);
-      
-      const record: AssetRecord = {
-        id: assetId,
-        file: file,
-        mimeType: file.type
-      };
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
 
-      const request = store.add(record);
+      const response = await fetch(`${API_URL}/upload`, {
+        method: 'POST',
+        body: formData,
+      });
 
-      request.onsuccess = () => resolve(assetId);
-      request.onerror = () => reject(request.error);
-    });
+      if (!response.ok) {
+        throw new Error('Erro no upload');
+      }
+
+      const result = await response.json();
+      // O servidor deve retornar { url: 'http://localhost:3001/uploads/nome-arquivo.png' }
+      return result.url; 
+    } catch (error) {
+      console.error("Erro no upload:", error);
+      throw error;
+    }
   },
 
-  // Recupera um arquivo pelo ID
+  // Deleta arquivo (opcional)
+  deleteAsset: async (url: string): Promise<void> => {
+    if (!url) return;
+    try {
+      // Extrai o nome do arquivo da URL para enviar ao backend
+      const filename = url.split('/').pop();
+      if (!filename) return;
+
+      await fetch(`${API_URL}/upload/${filename}`, {
+        method: 'DELETE',
+      });
+    } catch (error) {
+      console.warn("Erro ao deletar asset:", error);
+    }
+  },
+  
+  // Compatibilidade
   getAsset: async (id: string): Promise<Blob | null> => {
-    const dbInstance = await db.open();
-    return new Promise((resolve, reject) => {
-      const transaction = dbInstance.transaction([STORE_ASSETS], 'readonly');
-      const store = transaction.objectStore(STORE_ASSETS);
-      const request = store.get(id);
-
-      request.onsuccess = () => {
-        const result = request.result as AssetRecord;
-        resolve(result ? result.file : null);
-      };
-      request.onerror = () => reject(request.error);
-    });
-  },
-
-  // Deleta um arquivo
-  deleteAsset: async (id: string): Promise<void> => {
-    const dbInstance = await db.open();
-    return new Promise((resolve, reject) => {
-      const transaction = dbInstance.transaction([STORE_ASSETS], 'readwrite');
-      const store = transaction.objectStore(STORE_ASSETS);
-      const request = store.delete(id);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
-    });
+    return null;
   }
 };

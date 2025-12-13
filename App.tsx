@@ -1,12 +1,12 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { DragDropContext, DropResult } from '@hello-pangea/dnd';
-import { PlusCircle, Medal, Loader2 } from 'lucide-react';
+import { PlusCircle, Medal, Loader2, Layout, Plus } from 'lucide-react';
 import Column from './components/Column';
 import OrderForm from './components/OrderForm';
 import ConfirmationModal from './components/ConfirmationModal';
 import OrderDetailsModal from './components/OrderDetailsModal';
 import { INITIAL_DATA } from './constants';
-import { BoardData, Order } from './types';
+import { BoardData, Order, ColumnData } from './types';
 import { db } from './utils/db';
 
 const App: React.FC = () => {
@@ -38,7 +38,6 @@ const App: React.FC = () => {
   }, []);
 
   // 2. Salvar dados automaticamente sempre que o estado 'data' mudar
-  // Usamos um timeout simples para não sobrecarregar o DB em drags rápidos
   useEffect(() => {
     if (!isLoading) {
       const timer = setTimeout(() => {
@@ -143,7 +142,7 @@ const App: React.FC = () => {
       pdfFileUrl
     };
 
-    const firstColumnId = data.columnOrder[0]; // Usually "Corte de molde"
+    const firstColumnId = data.columnOrder[0];
 
     setData((prev) => {
       const newColumns = { ...prev.columns };
@@ -163,6 +162,51 @@ const App: React.FC = () => {
         columns: newColumns,
       };
     });
+  };
+
+  // Funções de Gerenciamento de Colunas
+  const addNewColumn = () => {
+    const title = window.prompt("Nome da nova etapa (coluna):");
+    if (!title || title.trim() === "") return;
+
+    const newColumnId = `col-${Date.now()}`;
+    // Lista de cores para rotacionar
+    const colors = [
+      'border-t-slate-500', 'border-t-orange-500', 'border-t-yellow-500', 
+      'border-t-cyan-500', 'border-t-purple-500', 'border-t-pink-500', 
+      'border-t-green-600', 'border-t-red-500', 'border-t-indigo-500'
+    ];
+    // Escolhe uma cor aleatória
+    const randomColor = colors[Math.floor(Math.random() * colors.length)];
+
+    const newColumn: ColumnData = {
+      id: newColumnId,
+      title: title.trim(),
+      colorBorder: randomColor,
+      orderIds: [],
+    };
+
+    setData((prev) => ({
+      ...prev,
+      columns: {
+        ...prev.columns,
+        [newColumnId]: newColumn,
+      },
+      columnOrder: [...prev.columnOrder, newColumnId],
+    }));
+  };
+
+  const updateColumnTitle = (columnId: string, newTitle: string) => {
+    setData((prev) => ({
+      ...prev,
+      columns: {
+        ...prev.columns,
+        [columnId]: {
+          ...prev.columns[columnId],
+          title: newTitle,
+        },
+      },
+    }));
   };
 
   // Called when clicking the checkmark button on the card
@@ -242,13 +286,23 @@ const App: React.FC = () => {
             </div>
           </div>
           
-          <button
-            onClick={() => setIsFormOpen(true)}
-            className="flex items-center gap-2 bg-yellow-500 hover:bg-yellow-400 text-gray-900 px-5 py-2.5 rounded-lg font-bold transition-all shadow-md active:scale-95"
-          >
-            <PlusCircle size={20} />
-            <span className="hidden sm:inline">Novo Pedido</span>
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={addNewColumn}
+              className="flex items-center gap-2 bg-gray-700 hover:bg-gray-600 text-white px-4 py-2.5 rounded-lg font-medium transition-all shadow-sm active:scale-95 border border-gray-600"
+            >
+              <Layout size={18} />
+              <span className="hidden sm:inline">Nova Etapa</span>
+            </button>
+
+            <button
+              onClick={() => setIsFormOpen(true)}
+              className="flex items-center gap-2 bg-yellow-500 hover:bg-yellow-400 text-gray-900 px-5 py-2.5 rounded-lg font-bold transition-all shadow-md active:scale-95"
+            >
+              <PlusCircle size={20} />
+              <span className="hidden sm:inline">Novo Pedido</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -267,10 +321,20 @@ const App: React.FC = () => {
                   orders={orders} 
                   onFinalizeOrder={requestFinalizeOrder}
                   onOrderClick={openOrderDetails}
+                  onUpdateTitle={updateColumnTitle}
                 />
               );
             })}
           </DragDropContext>
+          
+          {/* Add Column Button at the end of the board as well */}
+          <button
+            onClick={addNewColumn}
+            className="h-12 min-w-[320px] rounded-lg border-2 border-dashed border-gray-300 flex items-center justify-center text-gray-500 font-medium hover:border-yellow-400 hover:text-yellow-600 hover:bg-yellow-50 transition-all flex-shrink-0"
+          >
+            <Plus size={20} className="mr-2" />
+            Adicionar Etapa
+          </button>
         </div>
       </main>
 
